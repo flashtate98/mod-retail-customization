@@ -33,7 +33,7 @@
  * changed by casting TwoForms.ToggleSpell (not in combat); TwoForms.NativeFormSpells return a player
  * to the race's own form (Darkflight, Running Wild).
  *
- * Playerbots: a random bot (an account named with RetailCustomization.BotAccountPrefix) that has no stored
+ * Playerbots: a random bot (an account named with one of RetailCustomization.BotAccountPrefix) that has no stored
  * choices is given a look at its first login, one random choice per option from retail_customization_bot_pool
  * (world database, written by the FlashWOW client's retailBotLooks command), and keeps it from then on.
  */
@@ -140,7 +140,7 @@ namespace
 
     // Playerbots: the choices a race, sex and class may take, by option (retail_customization_bot_pool).
     bool s_botLooks = true;
-    std::string s_botAccountPrefix = "RNDBOT";
+    std::vector<std::string> s_botAccountPrefixes = { "RNDBOT", "CITYLIFE" };  // any of them, any case
     constexpr uint32 kStockOption = 0xFFFFFF10;        // pool rows for the 3.3.5 selectors: kStockOption + 0-4
     struct Pool
     {
@@ -174,19 +174,27 @@ namespace
     bool IsRandomBot(Player* player)
     {
         WorldSession* session = player->GetSession();
-        if (!session || !session->IsSocketClosed() || s_botAccountPrefix.empty())
+        if (!session || !session->IsSocketClosed())
             return false;
         uint32 const account = session->GetAccountId();
+        std::vector<std::string> prefixes;
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             auto const known = s_botAccounts.find(account);
             if (known != s_botAccounts.end())
                 return known->second;
+            prefixes = s_botAccountPrefixes;
         }
         std::string name;
-        bool const bot = AccountMgr::GetName(account, name) && name.size() >= s_botAccountPrefix.size() &&
-            std::equal(s_botAccountPrefix.begin(), s_botAccountPrefix.end(), name.begin(),
-                [](char a, char b) { return std::toupper(static_cast<unsigned char>(a)) == std::toupper(static_cast<unsigned char>(b)); });
+        bool bot = false;
+        if (!prefixes.empty() && AccountMgr::GetName(account, name))
+            for (std::string const& prefix : prefixes)
+                if (name.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), name.begin(),
+                        [](char a, char b) { return std::toupper(static_cast<unsigned char>(a)) == std::toupper(static_cast<unsigned char>(b)); }))
+                {
+                    bot = true;
+                    break;
+                }
         std::lock_guard<std::mutex> lock(s_mutex);
         s_botAccounts[account] = bot;
         return bot;
@@ -522,7 +530,22 @@ public:
         s_botReturnAfterCombat = sConfigMgr->GetOption<bool>("TwoForms.BotReturnAfterCombat", true);
         {
             std::lock_guard<std::mutex> lock(s_mutex);
-            s_botAccountPrefix = sConfigMgr->GetOption<std::string>("RetailCustomization.BotAccountPrefix", "RNDBOT");
+            // A comma-separated list (mod-playerbots' random bots, mod-playerbots-city-life's bots).
+            s_botAccountPrefixes.clear();
+            std::string const list = sConfigMgr->GetOption<std::string>("RetailCustomization.BotAccountPrefix", "RNDBOT,CITYLIFE");
+            size_t start = 0;
+            while (start <= list.size())
+            {
+                size_t end = list.find(',', start);
+                if (end == std::string::npos)
+                    end = list.size();
+                std::string prefix = list.substr(start, end - start);
+                prefix.erase(0, prefix.find_first_not_of(" \t"));
+                prefix.erase(prefix.find_last_not_of(" \t") + 1);
+                if (!prefix.empty())
+                    s_botAccountPrefixes.push_back(prefix);
+                start = end + 1;
+            }
             s_botAccounts.clear();
         }
         s_toggleSpells.clear();

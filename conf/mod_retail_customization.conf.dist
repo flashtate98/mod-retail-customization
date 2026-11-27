@@ -26,12 +26,13 @@ RetailCustomization.BotLooks = 1
 
 #
 #    RetailCustomization.BotAccountPrefix
-#        Description: Accounts whose name starts with this (any case) are random bot accounts. Match
-#                     mod-playerbots' Playerbots.RandomBotAccountPrefix.
-#        Default:     "RNDBOT"
+#        Description: Accounts whose name starts with one of these (comma-separated, any case) are bot
+#                     accounts that get a rolled look. Match mod-playerbots'
+#                     Playerbots.RandomBotAccountPrefix; CITYLIFE is mod-playerbots-city-life's bots.
+#        Default:     "RNDBOT,CITYLIFE"
 #
 
-RetailCustomization.BotAccountPrefix = "RNDBOT"
+RetailCustomization.BotAccountPrefix = "RNDBOT,CITYLIFE"
 
 #
 #    TwoForms.ToggleSpell
