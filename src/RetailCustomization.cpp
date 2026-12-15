@@ -31,7 +31,11 @@
  * is parked in character_two_forms(_choices). Changing form swaps the two and sets or clears
  * UNIT_FLAG2_ALTERED_FORM, which tells every client to draw the altered form's race. The form is
  * changed by casting TwoForms.ToggleSpell (not in combat); TwoForms.NativeFormSpells return a player
- * to the race's own form (Darkflight, Running Wild).
+ * to the race's own form (Darkflight, Running Wild), as their cast starts.
+ * Only a toggle cast by hand sets kAlteredFormAnimate with the change: a FlashWOW client then plays the full
+ * transformation (when the body stands still); every other change (combat, Darkflight, Running Wild, Calm the Wolf, a
+ * bot) is the quick one. A saved form is set as the character loads, before any client sees it, so logging in
+ * changes nothing.
  *
  * Playerbots: a random bot (an account named with one of RetailCustomization.BotAccountPrefix) that has no stored
  * choices is given a look at its first login, one random choice per option from retail_customization_bot_pool
@@ -137,6 +141,10 @@ namespace
     std::set<uint32> s_nativeFormInCombatRaces;
     std::map<uint32, uint32> s_raceFormSpells;                // race -> its toggle spell, taught at login
     std::set<uint32> s_nativeFormSpells;
+
+    // Not a 3.3.5 flag (free in UNIT_FLAG2): set with a form change the player asked for, which a FlashWOW client
+    // animates in full; clear with any other, which it changes quickly.
+    constexpr uint32 kAlteredFormAnimate = 0x00100000;
 
     // Playerbots: the choices a race, sex and class may take, by option (retail_customization_bot_pool).
     bool s_botLooks = true;
@@ -290,7 +298,7 @@ namespace
         CharacterDatabase.CommitTransaction(trans);
     }
 
-    bool ChangeForm(Player* player, bool toNative);
+    bool ChangeForm(Player* player, bool toNative, bool animate = false);
 
     // Playerbots, Two Forms: a random bot of a race with an altered form and no other form yet gets a random look for
     // it (from the pool rows of the form's race), then starts in either form (TwoForms.BotAlteredChance).
@@ -354,8 +362,9 @@ namespace
     }
 
     // Two Forms: swaps the active form's look with the parked one. `toNative` only goes back to the race's own
-    // form. False when the race has no altered form or nothing changes.
-    bool ChangeForm(Player* player, bool toNative)
+    // form; `animate`: the player asked for it (kAlteredFormAnimate). False when the race has no altered form or
+    // nothing changes.
+    bool ChangeForm(Player* player, bool toNative, bool animate)
     {
         if (!AlteredFormRace(player->getRace()))
             return false;
@@ -390,6 +399,10 @@ namespace
         player->SetByteValue(PLAYER_BYTES, 2, next[2]);
         player->SetByteValue(PLAYER_BYTES, 3, next[3]);
         player->SetByteValue(PLAYER_BYTES_2, 0, next[4]);
+        if (animate)
+            player->SetFlag(UNIT_FIELD_FLAGS_2, kAlteredFormAnimate);
+        else
+            player->RemoveFlag(UNIT_FIELD_FLAGS_2, kAlteredFormAnimate);
         if (form)
             player->SetFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_ALTERED_FORM);
         else
@@ -724,7 +737,27 @@ class RetailCustomizationPlayer : public PlayerScript
 {
 public:
     RetailCustomizationPlayer() : PlayerScript("RetailCustomizationPlayer", { PLAYERHOOK_ON_CREATE, PLAYERHOOK_ON_DELETE,
-        PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_SPELL_CAST, PLAYERHOOK_ON_PLAYER_ENTER_COMBAT, PLAYERHOOK_ON_PLAYER_LEAVE_COMBAT }) { }
+        PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_LOAD_FROM_DB, PLAYERHOOK_ON_SPELL_CAST, PLAYERHOOK_ON_PLAYER_ENTER_COMBAT,
+        PLAYERHOOK_ON_PLAYER_LEAVE_COMBAT }) { }
+
+    // Two Forms: a character saved in its altered form is in it as it loads, before it's added to the world, so no
+    // client sees the form change (and no puff plays) at login.
+    void OnPlayerLoadFromDB(Player* player) override
+    {
+        if (!s_enabled || !AlteredFormRace(player->getRace()))
+            return;
+        bool altered = false;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            auto forms = s_forms.find(player->GetGUID().GetCounter());
+            altered = forms != s_forms.end() && forms->second.form;
+        }
+        player->RemoveFlag(UNIT_FIELD_FLAGS_2, kAlteredFormAnimate);
+        if (altered)
+            player->SetFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_ALTERED_FORM);
+        else
+            player->RemoveFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_ALTERED_FORM);
+    }
 
     // Two Forms: entering combat returns a player to the race's own form (a Worgen fights as a wolf).
     void OnPlayerEnterCombat(Player* player, Unit* /*enemy*/) override
@@ -810,7 +843,7 @@ public:
                 ChatHandler(player->GetSession()).SendNotification("You can't change form while in combat.");
                 return;
             }
-            ChangeForm(player, false);
+            ChangeForm(player, false, !spell->IsTriggered());
         }
         else if (s_nativeFormSpells.count(id))
             ChangeForm(player, true);
@@ -853,9 +886,28 @@ public:
     }
 };
 
+// Two Forms: a TwoForms.NativeFormSpells spell with a cast time (Running Wild) returns the player to the race's own
+// form as its cast starts, so the cast plays on that body; an instant one (Darkflight) does so as it's cast
+// (OnPlayerSpellCast).
+class RetailCustomizationSpell : public AllSpellScript
+{
+public:
+    RetailCustomizationSpell() : AllSpellScript("RetailCustomizationSpell", { ALLSPELLHOOK_ON_PREPARE }) { }
+
+    void OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* spellInfo) override
+    {
+        Player* player = caster ? caster->ToPlayer() : nullptr;
+        if (!s_enabled || !player || !spellInfo || !s_nativeFormSpells.count(spellInfo->Id) || !AlteredFormRace(player->getRace()) ||
+            player->GetCurrentSpell(CURRENT_GENERIC_SPELL) != spell)
+            return;
+        ChangeForm(player, true);
+    }
+};
+
 void AddSC_RetailCustomization()
 {
     new RetailCustomizationWorld();
     new RetailCustomizationServer();
     new RetailCustomizationPlayer();
+    new RetailCustomizationSpell();
 }
