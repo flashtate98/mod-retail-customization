@@ -30,7 +30,8 @@
  * active form's set is in the normal places (characters, character_retail_customization); the other
  * is parked in character_two_forms(_choices). Changing form swaps the two and sets or clears
  * UNIT_FLAG2_ALTERED_FORM, which tells every client to draw the altered form's race. The form is
- * changed by casting TwoForms.ToggleSpell (not in combat); TwoForms.NativeFormSpells return a player
+ * changed by casting TwoForms.ToggleSpell (not in combat for a race combat sends to its own form,
+ * TwoForms.NativeFormInCombatRaces: Worgen; Dracthyr change freely); TwoForms.NativeFormSpells return a player
  * to the race's own form (Darkflight, Running Wild), as their cast starts.
  * Only a toggle cast by hand sets kAlteredFormAnimate with the change: a FlashWOW client then plays the full
  * transformation (when the body stands still); every other change (combat, Darkflight, Running Wild, Calm the Wolf, a
@@ -158,6 +159,7 @@ namespace
     std::unordered_map<uint32, Pool> s_botPool;
     uint32 s_botAlteredChance = 50;                         // percent of Two Forms bots that start in the altered form
     bool s_botReturnAfterCombat = true;
+    std::unordered_map<uint8, uint32> s_botAlteredAuras;    // race -> the aura that keeps its altered form (mod-retail-racials)
     std::set<ObjectGuid::LowType> s_botsBackToAltered;      // bots that left their altered form for a fight
 
     // The race a race's altered form is drawn as (the client's AlteredFormRace): its pool rows are under that race.
@@ -300,8 +302,17 @@ namespace
 
     bool ChangeForm(Player* player, bool toNative, bool animate = false);
 
+    // Playerbots, Two Forms: the aura that keeps a race's altered form (TwoForms.BotAlteredAuras: Calm the Wolf's,
+    // Chosen Identity's), 0 if none is set.
+    uint32 BotAlteredAura(Player* player)
+    {
+        auto const found = s_botAlteredAuras.find(player->getRace());
+        return found != s_botAlteredAuras.end() && sSpellMgr->GetSpellInfo(found->second) ? found->second : 0;
+    }
+
     // Playerbots, Two Forms: a random bot of a race with an altered form and no other form yet gets a random look for
-    // it (from the pool rows of the form's race), then starts in either form (TwoForms.BotAlteredChance).
+    // it (from the pool rows of the form's race), then starts in either form (TwoForms.BotAlteredChance). One that
+    // starts in its altered form takes the race's aura for it, if set, and keeps it as a player with it would.
     void RollBotForms(Player* player)
     {
         if (!s_botLooks || !AlteredFormRace(player->getRace()) || !IsRandomBot(player))
@@ -328,7 +339,11 @@ namespace
         SaveForms(low, forms);
         LOG_DEBUG("module", "Two Forms: bot {} given its other form's look", player->GetName());
         if (urand(1, 100) <= s_botAlteredChance)
+        {
             ChangeForm(player, false);
+            if (uint32 aura = BotAlteredAura(player))
+                player->AddAura(aura, player);
+        }
     }
 
     // All stored choices of the account's characters, and the form of those in their altered form, for the
@@ -572,6 +587,18 @@ public:
         for (std::string_view id : Acore::Tokenize(combatRaces, ',', false))
             if (Optional<uint32> race = Acore::StringTo<uint32>(id))
                 s_nativeFormInCombatRaces.insert(*race);
+        s_botAlteredAuras.clear();
+        std::string const botAuras = sConfigMgr->GetOption<std::string>("TwoForms.BotAlteredAuras", "");
+        for (std::string_view pair : Acore::Tokenize(botAuras, ',', false))
+        {
+            std::vector<std::string_view> parts = Acore::Tokenize(pair, ':', false);
+            if (parts.size() != 2)
+                continue;
+            Optional<uint32> race = Acore::StringTo<uint32>(parts[0]);
+            Optional<uint32> aura = Acore::StringTo<uint32>(parts[1]);
+            if (race && aura && *aura)
+                s_botAlteredAuras[uint8(*race)] = *aura;
+        }
         s_raceFormSpells.clear();
         std::string const raceSpells = sConfigMgr->GetOption<std::string>("TwoForms.RaceSpells", "");
         for (std::string_view pair : Acore::Tokenize(raceSpells, ',', false))
@@ -764,7 +791,7 @@ public:
     {
         if (s_enabled && s_nativeFormInCombat && s_nativeFormInCombatRaces.count(player->getRace()) &&
             player->HasFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_ALTERED_FORM) && ChangeForm(player, true) &&
-            s_botReturnAfterCombat && IsRandomBot(player))
+            s_botReturnAfterCombat && IsRandomBot(player) && !(BotAlteredAura(player) && player->HasAura(BotAlteredAura(player))))
         {
             std::lock_guard<std::mutex> lock(s_mutex);
             s_botsBackToAltered.insert(player->GetGUID().GetCounter());
@@ -772,7 +799,7 @@ public:
     }
 
     // Playerbots, Two Forms: a random bot the fight sent to its own form goes back to its altered form afterwards, as a
-    // player would.
+    // player would (unless its TwoForms.BotAlteredAuras aura is up: mod-retail-racials returns it then).
     void OnPlayerLeaveCombat(Player* player) override
     {
         if (!s_enabled || !player)
@@ -828,9 +855,16 @@ public:
             player->SetFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_ALTERED_FORM);
         else
             player->RemoveFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_ALTERED_FORM);
+
+        // Playerbots: a bot that rolled its altered form before TwoForms.BotAlteredAuras was set takes the aura now
+        if (altered && IsRandomBot(player))
+            if (uint32 aura = BotAlteredAura(player))
+                if (!player->HasAura(aura))
+                    player->AddAura(aura, player);
     }
 
-    // Two Forms: the toggle spell changes form (not in combat); Darkflight-like spells return to the race's own form.
+    // Two Forms: the toggle spell changes form (in combat only for a race combat doesn't send to its own form: Dracthyr);
+    // Darkflight-like spells return to the race's own form.
     void OnPlayerSpellCast(Player* player, Spell* spell, bool /*skipCheck*/) override
     {
         if (!s_enabled || !spell || !spell->GetSpellInfo() || !AlteredFormRace(player->getRace()))
@@ -838,7 +872,7 @@ public:
         uint32 const id = spell->GetSpellInfo()->Id;
         if (s_toggleSpells.count(id))
         {
-            if (player->IsInCombat())
+            if (player->IsInCombat() && s_nativeFormInCombat && s_nativeFormInCombatRaces.count(player->getRace()))
             {
                 ChatHandler(player->GetSession()).SendNotification("You can't change form while in combat.");
                 return;

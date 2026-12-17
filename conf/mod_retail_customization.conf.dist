@@ -38,7 +38,8 @@ RetailCustomization.BotAccountPrefix = "RNDBOT,CITYLIFE"
 #    TwoForms.ToggleSpell
 #        Description: Comma-separated spells that change a player between its race's own and altered forms
 #                     (Worgen: Two Forms; Dracthyr: Visage). Each form keeps its own look. Not usable in
-#                     combat. Needs patch acore_two_forms.patch and the form races' data (Gilnean 54,
+#                     combat by a race TwoForms.NativeFormInCombat applies to (Worgen); others (Dracthyr)
+#                     change freely. Needs patch acore_two_forms.patch and the form races' data (Gilnean 54,
 #                     Dracthyr Visage 55) on client and server.
 #        Example:     "68996,80001"
 #        Default:     "" - none
@@ -100,3 +101,17 @@ TwoForms.BotAlteredChance = 50
 #
 
 TwoForms.BotReturnAfterCombat = 1
+
+#
+#    TwoForms.BotAlteredAuras
+#        Description: Comma-separated race:aura pairs. A random playerbot that starts in its altered form
+#                     takes the race's aura for keeping it (mod-retail-racials: Calm the Wolf's, Chosen
+#                     Identity's), as a player who turned it on, and the racials return it to that form
+#                     (after a fight; a Dracthyr also after its dragon moves and landing). Bots that rolled
+#                     their altered form earlier take it at their next login. Such a bot isn't also sent
+#                     back by TwoForms.BotReturnAfterCombat.
+#        Example:     "16:901213,20:901224,21:901224"
+#        Default:     "" - none
+#
+
+TwoForms.BotAlteredAuras = ""
