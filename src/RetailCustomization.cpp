@@ -142,6 +142,7 @@ namespace
     std::set<uint32> s_nativeFormInCombatRaces;
     std::map<uint32, uint32> s_raceFormSpells;                // race -> its toggle spell, taught at login
     std::set<uint32> s_nativeFormSpells;
+    std::set<uint32> s_toggleBlockingAuras;                   // TwoForms.ToggleBlockingAuras: no toggle while any is on
 
     // Not a 3.3.5 flag (free in UNIT_FLAG2): set with a form change the player asked for, which a FlashWOW client
     // animates in full; clear with any other, which it changes quickly.
@@ -616,6 +617,11 @@ public:
         for (std::string_view id : Acore::Tokenize(nativeFormSpells, ',', false))
             if (Optional<uint32> spell = Acore::StringTo<uint32>(id))
                 s_nativeFormSpells.insert(*spell);
+        s_toggleBlockingAuras.clear();
+        std::string const blockingAuras = sConfigMgr->GetOption<std::string>("TwoForms.ToggleBlockingAuras", "");
+        for (std::string_view id : Acore::Tokenize(blockingAuras, ',', false))
+            if (Optional<uint32> aura = Acore::StringTo<uint32>(id))
+                s_toggleBlockingAuras.insert(*aura);
     }
 
     void OnStartup() override
@@ -922,11 +928,28 @@ public:
 
 // Two Forms: a TwoForms.NativeFormSpells spell with a cast time (Running Wild) returns the player to the race's own
 // form as its cast starts, so the cast plays on that body; an instant one (Darkflight) does so as it's cast
-// (OnPlayerSpellCast).
+// (OnPlayerSpellCast). The toggle the player casts fails while a TwoForms.ToggleBlockingAuras aura is on (Dracthyr:
+// Glide, Soar and Take Wing are flown as a dragon); a triggered one (a return after landing) is let through.
 class RetailCustomizationSpell : public AllSpellScript
 {
 public:
-    RetailCustomizationSpell() : AllSpellScript("RetailCustomizationSpell", { ALLSPELLHOOK_ON_PREPARE }) { }
+    RetailCustomizationSpell() : AllSpellScript("RetailCustomizationSpell", { ALLSPELLHOOK_ON_PREPARE, ALLSPELLHOOK_ON_SPELL_CHECK_CAST }) { }
+
+    void OnSpellCheckCast(Spell* spell, bool /*strict*/, SpellCastResult& res) override
+    {
+        if (!s_enabled || res != SPELL_CAST_OK || s_toggleBlockingAuras.empty() || !spell->GetSpellInfo() ||
+            !s_toggleSpells.count(spell->GetSpellInfo()->Id) || spell->IsTriggered())
+            return;
+        Player* player = spell->GetCaster() ? spell->GetCaster()->ToPlayer() : nullptr;
+        if (!player)
+            return;
+        for (uint32 aura : s_toggleBlockingAuras)
+            if (player->HasAura(aura))
+            {
+                res = SPELL_FAILED_NOT_FLYING;      // "You are flying."
+                return;
+            }
+    }
 
     void OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* spellInfo) override
     {

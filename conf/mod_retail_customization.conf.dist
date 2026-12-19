@@ -57,6 +57,17 @@ TwoForms.ToggleSpell = ""
 TwoForms.NativeFormSpells = ""
 
 #
+#    TwoForms.ToggleBlockingAuras
+#        Description: Comma-separated auras during which the player can't cast a TwoForms.ToggleSpell
+#                     ("You are flying."): the Dracthyr's Glide, Soar's launch, Soaring and Take Wing,
+#                     flown as a dragon.
+#        Example:     "901227,901229,901236,901238"
+#        Default:     "" - none
+#
+
+TwoForms.ToggleBlockingAuras = ""
+
+#
 #    TwoForms.NativeFormInCombat
 #        Description: Entering combat returns a player in the altered form to the race's own form
 #                     (a Worgen fights as a wolf, as on retail).
