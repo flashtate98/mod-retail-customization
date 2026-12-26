@@ -152,10 +152,12 @@ namespace
     bool s_botLooks = true;
     std::vector<std::string> s_botAccountPrefixes = { "RNDBOT", "CITYLIFE" };  // any of them, any case
     constexpr uint32 kStockOption = 0xFFFFFF10;        // pool rows for the 3.3.5 selectors: kStockOption + 0-4
+    constexpr uint32 kStockCount = 0xFFFFFF18;         // and how many Retail choices each selector cycles: kStockCount + 0-4
     struct Pool
     {
         std::vector<std::pair<uint32, std::vector<uint32>>> options;   // Retail option -> its choices
         std::vector<uint8> stock[5];    // the values skin, face, hair style, hair colour and facial hair may take
+        uint32 count[5] = {};           // the client draws a selector's value % this (0: not written by this client)
     };
     std::unordered_map<uint32, Pool> s_botPool;
     uint32 s_botAlteredChance = 50;                         // percent of Two Forms bots that start in the altered form
@@ -287,6 +289,36 @@ namespace
         WorldPacket data = ChoicesPacket(low, choices);
         player->SendMessageToSet(&data, true);
         LOG_DEBUG("module", "Retail customization: bot {} given {} choices", player->GetName(), choices.size());
+    }
+
+    // Playerbots: playerbots gives a new bot a skin number from any CharSections face row of its race and sex, but the
+    // client draws the number % the Retail body's colour count, so it can land on a colour the bot's race or class may
+    // not take: an Eredar skin on a Draenei and the other way round (they share the Retail Draenei body), a Death Knight
+    // skin on another class. Each login a random bot whose skin draws a colour outside its pool gets one from the pool;
+    // the rest keep theirs. A bot in its altered form is skipped (its bytes are that form's).
+    void FixBotSkin(Player* player)
+    {
+        if (!s_botLooks || !IsRandomBot(player))
+            return;
+        ObjectGuid::LowType const low = player->GetGUID().GetCounter();
+        uint8 const skin = player->GetByteValue(PLAYER_BYTES, 0);
+        uint8 next = skin;
+        {
+            std::lock_guard<std::mutex> lock(s_mutex);
+            auto const forms = s_forms.find(low);
+            if (forms != s_forms.end() && forms->second.form)
+                return;
+            auto const pool = s_botPool.find(PoolKey(player->getRace(), player->getGender(), player->getClass()));
+            if (pool == s_botPool.end() || !pool->second.count[0] || pool->second.stock[0].empty())
+                return;
+            std::vector<uint8> const& allowed = pool->second.stock[0];
+            if (std::find(allowed.begin(), allowed.end(), uint8(skin % pool->second.count[0])) != allowed.end())
+                return;
+            next = allowed[urand(0, uint32(allowed.size() - 1))];
+        }
+        player->SetByteValue(PLAYER_BYTES, 0, next);
+        CharacterDatabase.Execute("UPDATE `characters` SET `skin` = {} WHERE `guid` = {}", next, low);
+        LOG_DEBUG("module", "Retail customization: bot {} skin {} -> {}", player->GetName(), skin, next);
     }
 
     // Two Forms: writes a character's other form's look (and the form it shows) to the database.
@@ -686,7 +718,9 @@ public:
                 Pool& pool = s_botPool[PoolKey(fields[0].Get<uint8>(), fields[1].Get<uint8>(), fields[2].Get<uint8>())];
                 uint32 const option = fields[3].Get<uint32>();
                 uint32 const choice = fields[4].Get<uint32>();
-                if (option >= kStockOption && option < kStockOption + 5)
+                if (option >= kStockCount && option < kStockCount + 5)
+                    pool.count[option - kStockCount] = choice;
+                else if (option >= kStockOption && option < kStockOption + 5)
                 {
                     if (choice < 256)
                         pool.stock[option - kStockOption].push_back(uint8(choice));
@@ -845,6 +879,7 @@ public:
         if (!s_enabled)
             return;
         RollBotLook(player);
+        FixBotSkin(player);
         if (!AlteredFormRace(player->getRace()))
             return;
         RollBotForms(player);
